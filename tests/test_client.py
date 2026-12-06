@@ -7,7 +7,9 @@ the real CXA81 behaves the same way. See docs/hardware-validation.md.
 from __future__ import annotations
 
 import asyncio
+import os
 import socket
+import sys
 from collections.abc import AsyncIterator
 
 import pytest
@@ -23,6 +25,8 @@ from custom_components.cambridge_cxa_home.client import (
     CXANotConnectedError,
     CXARejectedError,
     CXATimeoutError,
+    SerialEndpoint,
+    TcpEndpoint,
     fetch_device_info,
 )
 from tools.mock_amplifier import MockAmplifier, MockState
@@ -43,7 +47,7 @@ FAST = {
 
 
 def _client(amp: MockAmplifier, **kwargs: object) -> CXAClient:
-    return CXAClient(HOST, amp.port, **{**FAST, **kwargs})  # type: ignore[arg-type,attr-defined]
+    return CXAClient(TcpEndpoint(HOST, amp.port), **{**FAST, **kwargs})  # type: ignore[arg-type,attr-defined]
 
 
 @pytest.fixture
@@ -75,7 +79,7 @@ def _our_tasks() -> list[asyncio.Task[object]]:
 
 async def test_fetch_device_info_is_read_only(amp: MockAmplifier) -> None:
     amp.state = MockState(power=False, muted=True, source="03")
-    info = await fetch_device_info(HOST, amp.port)  # type: ignore[attr-defined]
+    info = await fetch_device_info(TcpEndpoint(HOST, amp.port))  # type: ignore[attr-defined]
     assert info.power is False
     assert info.protocol_version == "1.0"
     assert info.firmware_version == "SYNTHETIC-0.0"
@@ -86,24 +90,23 @@ async def test_fetch_device_info_is_read_only(amp: MockAmplifier) -> None:
 
 async def test_fetch_device_info_unreachable() -> None:
     with pytest.raises(CXAConnectError):
-        await fetch_device_info(HOST, _free_port(), connect_timeout=0.5)
+        await fetch_device_info(TcpEndpoint(HOST, _free_port()), connect_timeout=0.5)
 
 
 async def test_fetch_device_info_bridge_up_amplifier_silent(amp: MockAmplifier) -> None:
     amp.behaviour.unresponsive = True
     with pytest.raises(CXATimeoutError):
-        await fetch_device_info(HOST, amp.port, request_timeout=0.2)  # type: ignore[attr-defined]
+        await fetch_device_info(TcpEndpoint(HOST, amp.port), request_timeout=0.2)  # type: ignore[attr-defined]
 
 
 async def test_group_format_rejected_is_reported(amp: MockAmplifier) -> None:
     """If firmware only accepts padded groups, the unpadded probe gets 00,01."""
     amp.behaviour.accept_group_format = "padded"
     with pytest.raises(CXARejectedError) as err:
-        await fetch_device_info(HOST, amp.port)  # type: ignore[attr-defined]
+        await fetch_device_info(TcpEndpoint(HOST, amp.port))  # type: ignore[attr-defined]
     assert err.value.error.code is p.ErrorCode.GROUP_UNKNOWN
     info = await fetch_device_info(
-        HOST,
-        amp.port,  # type: ignore[attr-defined]
+        TcpEndpoint(HOST, amp.port),  # type: ignore[attr-defined]
         group_format=p.GroupFormat.PADDED,
     )
     assert info.power is True
@@ -118,7 +121,7 @@ async def test_version_queries_optional(amp: MockAmplifier) -> None:
         return ["#00,02"] if line.startswith(b"#13") else original(line)
 
     amp._process = no_versions  # type: ignore[method-assign]
-    info = await fetch_device_info(HOST, amp.port)  # type: ignore[attr-defined]
+    info = await fetch_device_info(TcpEndpoint(HOST, amp.port))  # type: ignore[attr-defined]
     assert info.protocol_version is None
     assert info.firmware_version is None
 
@@ -142,7 +145,7 @@ async def test_startup_never_writes(amp: MockAmplifier, client: CXAClient) -> No
 
 
 async def test_start_failure_leaves_nothing_running() -> None:
-    c = CXAClient(HOST, _free_port(), **FAST)  # type: ignore[arg-type]
+    c = CXAClient(TcpEndpoint(HOST, _free_port()), **FAST)  # type: ignore[arg-type]
     with pytest.raises(CXAConnectError):
         await c.start()
     assert _our_tasks() == []
@@ -527,7 +530,7 @@ async def test_stop_during_reconnect(amp: MockAmplifier, client: CXAClient) -> N
 
 
 async def test_connection_close_is_idempotent(amp: MockAmplifier) -> None:
-    conn = await CXAConnection.open(HOST, amp.port)  # type: ignore[attr-defined]
+    conn = await CXAConnection.open(TcpEndpoint(HOST, amp.port))  # type: ignore[attr-defined]
     await conn.close()
     await conn.close()
     with pytest.raises(CXANotConnectedError):
@@ -609,3 +612,64 @@ async def test_foreign_reply_during_our_setter_is_never_a_false_success(
         await task
     await wait_for(lambda: client.state.muted is True)  # the amplifier's own reply wins
     assert amp.state.muted is True
+
+
+# --- Serial endpoint -----------------------------------------------------------------
+# serialx's socket:// transport lets the serial code path run against the TCP
+# mock; a pty covers a real POSIX serial device. ESPHome serial proxy ports use
+# the same serialx API, so they are covered by the integration, not here.
+
+
+async def test_serial_endpoint_over_serialx_socket(amp: MockAmplifier) -> None:
+    endpoint = SerialEndpoint(f"socket://{HOST}:{amp.port}")  # type: ignore[attr-defined]
+    info = await fetch_device_info(endpoint)
+    assert info.power is True
+    client = CXAClient(endpoint, **FAST)  # type: ignore[arg-type]
+    await client.start()
+    try:
+        await client.async_set_source("20")
+        assert client.state.source == "20"
+        await amp.front_panel(muted=True)
+        await wait_for(lambda: client.state.muted is True)
+    finally:
+        await client.stop()
+
+
+async def test_serial_endpoint_unopenable_port_is_connect_error() -> None:
+    with pytest.raises(CXAConnectError):
+        await fetch_device_info(SerialEndpoint("/dev/does-not-exist-cxa"), connect_timeout=0.5)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs a POSIX pty")
+async def test_serial_endpoint_on_a_pty_runs_at_9600_8n1() -> None:
+    import pty
+    import termios
+    import tty
+
+    controller, device = pty.openpty()
+    tty.setraw(controller)
+    received = bytearray()
+
+    def on_data() -> None:
+        received.extend(os.read(controller, 1024))
+        if received.endswith(b"\r"):
+            for line in bytes(received).split(b"\r")[:-1]:
+                replies = {b"#1,01": b"#02,01,0\r", b"#13,01": b"#14,01,1.1\r"}
+                os.write(controller, replies.get(line, b"#00,02\r"))
+            received.clear()
+
+    loop = asyncio.get_running_loop()
+    loop.add_reader(controller, on_data)
+    try:
+        info = await fetch_device_info(SerialEndpoint(os.ttyname(device)), request_timeout=1.0)
+        attrs = termios.tcgetattr(device)
+        assert attrs[4] == attrs[5] == termios.B9600  # ispeed, ospeed
+        assert attrs[2] & termios.CSIZE == termios.CS8
+        assert not attrs[2] & (termios.PARENB | termios.CSTOPB)
+    finally:
+        loop.remove_reader(controller)
+        os.close(controller)
+        os.close(device)
+    assert info.power is False
+    assert info.protocol_version == "1.1"
+    assert info.firmware_version is None  # answered 00,02 by this stub

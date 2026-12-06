@@ -1,5 +1,7 @@
 # Hardware setup: USR-W610 + CXA81
 
+Using a serial port instead of a bridge (for example a Home Assistant Connect AUX-2)? See [Serial port](#serial-port-eg-connect-aux-2) at the end.
+
 > **Status: sections 2–4 performed once (2026-11-28) on a CXA81 with a USR-W610; it worked.** Results are in [hardware-validation.md](hardware-validation.md). A DB9 male-to-female cable worked; its wiring was not measured, so the cable section is still unverified by measurement. Steps marked *verify* depend on information that neither Cambridge nor PUSR publishes in the documents we reviewed.
 
 ## 1. Verify the cable before connecting anything
@@ -77,3 +79,13 @@ python tools/probe.py <ip> <port> --allow-writes --set-source 20   # A1 Balanced
 Once the probe works, install the integration as described in the [README](../README.md#installation-manual-for-testing). Then add it under **Settings → Devices & services** with the same IP address and port. If setup reports "Could not reach the bridge" but the probe works from your laptop, check that the HA container can reach the bridge (checklist item H16).
 
 Only one TCP client should use the bridge: close any running probe before adding the integration.
+
+## Serial port (e.g. Connect AUX-2)
+Instead of a bridge, the amplifier can use any serial port Home Assistant lists under **Settings → Connectivity → Serial**. That includes the RS-232 ports of a **Home Assistant Connect AUX-2**, which ESPHome shares as serial proxy ports.
+
+1. Set up the AUX-2 with the ESPHome integration first. Its RS-232 ports then appear in the serial port list.
+2. Cable: the AUX-2 ports are 3.5 mm jacks. Use a 3-conductor (TRS) cable or adapter to the amplifier's DB9 socket; Nabu Casa's serial control article names a 3.5 mm to DB9 RS-232 adapter. A mono (TS) plug will not work. Never plug the amplifier into the AUX-2's audio output.
+3. Each AUX-2 port has an **RS-232 TX/RX Swap** switch on the underside (factory setting X, crossover). If setup reports that the amplifier did not answer, try the other position. On the CXA81 recorded in [hardware-validation.md](hardware-validation.md#serial-port-sessions-2026-12-06) the switch had to be flipped from its factory position.
+4. Add the integration, choose **Serial port**, pick the model and the port. The integration opens it at 9600 8N1; nothing needs setting on the AUX-2.
+
+Nothing else should use the same port at the same time.

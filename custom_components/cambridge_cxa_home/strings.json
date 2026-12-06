@@ -3,7 +3,15 @@
     "step": {
       "user": {
         "title": "Cambridge Audio CXA",
-        "description": "Connect to the amplifier through a TCP-to-RS232 bridge (for example a USR-W610 in TCP server mode, 9600 8N1). The connection test only reads state; it does not switch the amplifier on or change anything.",
+        "description": "How is the amplifier's RS-232 port connected?",
+        "menu_options": {
+          "bridge": "Network bridge (TCP-to-RS232)",
+          "serial": "Serial port (USB adapter or ESPHome serial proxy, e.g. Connect AUX-2)"
+        }
+      },
+      "bridge": {
+        "title": "Network bridge",
+        "description": "Connect through a TCP-to-RS232 bridge (for example a USR-W610 in TCP server mode, 9600 8N1). The connection test only reads state; it does not switch the amplifier on or change anything.",
         "data": {
           "model": "Model",
           "host": "Bridge host",
@@ -15,9 +23,29 @@
           "port": "The TCP server port configured on the bridge (often 8899 on USR bridges; check yours)."
         }
       },
+      "serial": {
+        "title": "Serial port",
+        "description": "Connect through a serial port Home Assistant can reach: a USB-to-RS232 adapter, or an ESPHome serial proxy port such as one on a Home Assistant Connect AUX-2. The port runs at 9600 8N1. The connection test only reads state; it does not switch the amplifier on or change anything.",
+        "data": {
+          "model": "Model",
+          "device": "Serial port"
+        },
+        "data_description": {
+          "model": "CXA61 support follows the same documented protocol but has not been tested on hardware.",
+          "device": "The port the amplifier's RS-232 socket is wired to. On a Connect AUX-2, if the amplifier does not answer, try the other position of that port's RS-232 TX/RX Swap switch."
+        }
+      },
       "reconfigure": {
+        "title": "Change connection",
+        "description": "How is the amplifier connected now? The device and entities stay the same.",
+        "menu_options": {
+          "reconfigure_bridge": "Network bridge (TCP-to-RS232)",
+          "reconfigure_serial": "Serial port (USB adapter or ESPHome serial proxy, e.g. Connect AUX-2)"
+        }
+      },
+      "reconfigure_bridge": {
         "title": "Change bridge address",
-        "description": "Update the bridge address. The device and entity stay the same.",
+        "description": "Update the bridge address. The device and entities stay the same.",
         "data": {
           "host": "Bridge host",
           "port": "Bridge TCP port"
@@ -26,11 +54,21 @@
           "host": "IP address or hostname of the serial bridge.",
           "port": "The TCP server port configured on the bridge."
         }
+      },
+      "reconfigure_serial": {
+        "title": "Change serial port",
+        "description": "Select the serial port. The device and entities stay the same.",
+        "data": {
+          "device": "Serial port"
+        },
+        "data_description": {
+          "device": "The port the amplifier's RS-232 socket is wired to. On a Connect AUX-2, if the amplifier does not answer, try the other position of that port's RS-232 TX/RX Swap switch."
+        }
       }
     },
     "error": {
-      "cannot_connect": "Could not reach the bridge. Check the address, port and that the bridge is in TCP server mode.",
-      "no_response": "The bridge accepted the connection but the amplifier did not answer. Check the serial cable (straight-through vs crossover), the bridge serial settings (9600 baud, 8N1) and that the amplifier has mains power.",
+      "cannot_connect": "Could not open the connection. For a bridge, check the address, port and that it is in TCP server mode. For a serial proxy, check that its ESPHome device is online.",
+      "no_response": "The connection opened but the amplifier did not answer. Check the serial cable (straight-through vs crossover, or the TX/RX swap switch on a Connect AUX-2), the serial settings (9600 baud, 8N1) and that the amplifier has mains power.",
       "rejected": "The amplifier rejected the status query. Please open an issue with a probe transcript.",
       "unknown": "Unexpected error. See the Home Assistant log."
     },
@@ -49,10 +87,10 @@
   },
   "exceptions": {
     "cannot_connect": {
-      "message": "Could not reach the serial bridge."
+      "message": "Could not open the connection to the amplifier."
     },
     "no_response": {
-      "message": "The bridge is reachable but the amplifier is not answering."
+      "message": "The connection is open but the amplifier is not answering."
     },
     "not_connected": {
       "message": "The amplifier is not connected. The command was not sent."

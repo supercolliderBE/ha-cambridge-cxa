@@ -17,6 +17,7 @@ The status of each milestone is kept current here. For details of what changed a
 | 3 | HA MVP: config flow (+ reconfigure), setup/unload, `media_player`, diagnostics, HA tests | **Done** (2026-11-25, simulator only) |
 | 4 | Hardware validation on CXA81 + USR-W610 (see checklist) | **Done** (2026-11-28). Probe validation done 2026-11-28 (H1–H8 answered; power, mute and source control work). In HA on the Synology: setup works (H14, H16), state follows the remote, and mute and source commands from HA are confirmed (H15; latency not measured). A1 Balanced is `20` (H9). Second client (H13): single client by design, covered in simulation only. Bridge power cycle and HA restart recovery pass (H12); Wi-Fi drop (H11) covered by H12 and simulation. Not measured: exact command latency |
 | 5 | Release: brand icon, HACS/hassfest green, docs, beta tag, then stable | **Done** (2026-11-28). Original brand icon; HACS passes all 10 checks. Beta `v0.1.0b1`, then stable `v0.1.0` the same day at the owner's request (after a short beta, so little real-world use yet) |
+| 6 | Serial port transport: local USB adapter or ESPHome serial proxy (e.g. Connect AUX-2) | **Done** (2026-12-06, contributed). Endpoint abstraction in the client, menu in setup and reconfigure, tests through serialx. Works on one CXA81 through a Connect AUX-2 RS-232 port; local USB adapters untested |
 
 ### Milestone 3 design (as built)
 - `config_flow.py`: user step (model, host, port) → `fetch_device_info` (read-only). Errors: `cannot_connect` (TCP), `no_response` (TCP OK but amplifier silent), `rejected` (e.g. group format), `unknown`. Unique ID: a generated UUID stored in the entry, because the protocol exposes no serial number and firmware/IP aren't identities. Duplicate prevention by host+port match (checked before touching the bridge). A reconfigure step changes host/port and keeps the identity.
@@ -27,7 +28,7 @@ The status of each milestone is kept current here. For details of what changed a
 - A settable group format (options flow) only if hardware shows it's needed.
 
 ### Deferred (not in MVP)
-Source aliases and an options flow, next/previous source services, CXA61 and Mk II support (after validation), local USB serial transport, and IR/Control Bus volume. None of these will be added without evidence.
+Source aliases and an options flow, next/previous source services, CXA61 and Mk II support (after validation), and IR/Control Bus volume. (The serial port transport, once deferred here, is milestone 6.) None of these will be added without evidence.
 
 ## Owner decisions (2026-11-25)
 1. **Copyright:** "supercolliderBE and ha-cambridge-cxa contributors". The GitHub profile has no public display name.

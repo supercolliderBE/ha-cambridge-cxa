@@ -1,13 +1,14 @@
-"""Cambridge Audio CXA amplifiers over a local TCP-to-RS232 bridge."""
+"""Cambridge Audio CXA amplifiers over RS-232: a TCP bridge or a serial port."""
 
 from __future__ import annotations
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import CONF_HOST, CONF_PORT, EVENT_HOMEASSISTANT_STOP, Platform
+from homeassistant.const import EVENT_HOMEASSISTANT_STOP, Platform
 from homeassistant.core import Event, HomeAssistant
 from homeassistant.exceptions import ConfigEntryNotReady
 
 from .client import CXAClient, CXAConnectError, CXAError, CXARejectedError, CXATimeoutError
+from .config_flow import endpoint_from_data
 from .const import CONF_MODEL, DOMAIN
 from .protocol import Model
 
@@ -22,9 +23,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: CXAConfigEntry) -> bool:
     The first connection only reads state. If it fails, Home Assistant retries
     setup later; nothing is left running in between.
     """
-    client = CXAClient(
-        entry.data[CONF_HOST], entry.data[CONF_PORT], model=Model(entry.data[CONF_MODEL])
-    )
+    client = CXAClient(endpoint_from_data(dict(entry.data)), model=Model(entry.data[CONF_MODEL]))
     try:
         await client.start()
     except CXAConnectError as err:

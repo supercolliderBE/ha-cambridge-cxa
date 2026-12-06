@@ -58,15 +58,37 @@ HA 2026.11.2, Container on Synology; bridge address left out on purpose.
 | A1 Balanced (H9) | Source A1 Balanced, then A1, then back to A2: all confirmed, no errors. |
 | Bridge power cycle (H12) | Unavailable 90 s after unplugging; recovered 12 s after the bridge rejoined the network; state correct, nothing replayed. |
 
+## Serial port sessions (2026-12-06)
+A second, contributor-owned CXA81 on a Home Assistant Connect AUX-2. It was first run with a version adapted for the serial port transport (the same protocol and client code over `SerialEndpoint`), then with this branch itself (last row). Evidence: the integration's diagnostics and Home Assistant's state history, read from the running instance.
+
+| Item | Value |
+|---|---|
+| Amplifier | CXA81 (Mk I or Mk II not recorded) |
+| Firmware (14,02 reply) | `03000G01A61E` (differs from the first unit's `04000G01A61E`) |
+| Protocol version (14,01 reply) | `1.1` |
+| Port | Connect AUX-2 "RS-232 Port 1" (ESPHome serial proxy, AUX-2 firmware 2026.9.0), selected in setup as `esphome-hass://esphome/<entry>?port_name=RS-232+Port+1` |
+| Cable / TX/RX swap switch | Cable not recorded. The port's **RS-232 TX/RX Swap switch had to be flipped** from the position the AUX-2 shipped in before the amplifier answered, per the owner (2026-12-06). Nabu Casa's factory setting is X (crossover), so the working position is II (straight-through), assuming the switch was still at the factory setting. |
+| HA version / install type | 2026.11.3 / Home Assistant OS 18.5 on a Raspberry Pi (aarch64) |
+
+| Step | Result |
+|---|---|
+| Setup (read-only) | Passed; the device reports firmware and protocol version as above. |
+| State changes, 2026-12-06 11:15–11:18 | Mute on then off, standby then on, source D1 then A1, all reflected in HA. Whether each change came from HA or from the remote was not recorded. |
+| Link health after about 30 minutes | Connected, 0 reconnects, 0 malformed and 0 unknown frames, no last error. |
+| Owner's summary | "it works well". |
+| This branch on the hardware (12:30–12:40) | The branch was installed through the Marketplace (custom repository, branch `feat/serial-port-transport`). The adapted version was disabled so it would not compete for the port, and HA was restarted. **Setup:** chose **Serial port**, then picked AUX-2 RS-232 Port 1 from the selector; the entry loaded. **Diagnostics:** transport `serial`, port redacted, firmware `03000G01A61E`, protocol 1.1, 0 reconnects, 0 malformed frames. **Commands from HA, each confirmed by the amplifier:** mute on, then off; source D1 via the media player, then A1 via the select; standby, then on. The amplifier was left as found (on, A1, unmuted). |
+
+Not tested on hardware: a local USB-to-RS232 adapter, reconfiguring an existing bridge entry to a serial port, and AUX-2 restarts.
+
 ## Simulator and validator results (not hardware evidence)
-Latest: 2026-11-28, branch `test/second-client`. Command: `uv run pytest -q`. Environment: Python 3.14.10, HA 2026.10.4 test harness, macOS and GitHub Actions (ubuntu). Result: **180 passed**, stable across 3 consecutive runs.
+Latest: 2026-12-06, branch `feat/serial-port-transport`. Command: `uv run pytest -q`. Environment: Python 3.14.6, HA 2026.10.4 test harness, Linux. Result: **189 passed**.
 
 | Suite | Tests | Covers |
 |---|---|---|
 | `test_protocol.py` | 83 | Byte-exact documented examples, malformed input, stream framing |
-| `test_client.py` | 50 | Client against the mock over loopback TCP, including a second TCP client |
+| `test_client.py` | 53 | Client against the mock over loopback TCP, including a second TCP client; the serial endpoint through serialx `socket://` and on a pty |
 | `test_tools.py` | 8 | Probe is read-only by default, fixed listen window; mock error replies and observed standby mode |
-| `test_config_flow.py`, `test_init.py`, `test_media_player.py`, `test_select_switch.py`, `test_diagnostics.py` | 39 | The integration inside HA's test harness, against the mock |
+| `test_config_flow.py`, `test_init.py`, `test_media_player.py`, `test_select_switch.py`, `test_diagnostics.py` | 45 | The integration inside HA's test harness, against the mock, for both transports |
 
 Official validators (GitHub Actions): **hassfest passes**. **HACS action: all 10 checks pass** (first on PR #13, 2026-11-28, after the brand icon was added). It now runs on every PR.
 

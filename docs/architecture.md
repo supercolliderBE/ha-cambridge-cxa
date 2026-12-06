@@ -9,9 +9,13 @@ Home Assistant (container)
     client.py   CXAClient      state, supervise, reconnect, poll   (no HA imports)
                 CXAConnection  one socket, one reader task, request lock
     protocol.py framing, encode, parse, interpret                  (no HA imports)
-          │ raw TCP, one long-lived connection
-  USR-W610 (TCP server, transparent) ── RS232 9600 8N1 ── CXA81
+          │ Endpoint: one long-lived connection, either
+          ├─ TcpEndpoint     raw TCP ── USR-W610 (TCP server, transparent) ── RS232 9600 8N1 ── CXA81
+          └─ SerialEndpoint  serialx, 9600 8N1 ── USB adapter, or ESPHome serial proxy
+                             (e.g. Connect AUX-2) ── RS232 ── CXA81
 ```
+
+The transport is a small `Endpoint` with one `open()` that returns asyncio streams. `TcpEndpoint` opens a socket and enables keepalive. `SerialEndpoint` opens a path or serialx URL with [serialx](https://github.com/puddly/serialx), the serial library Home Assistant core uses. Home Assistant's serial port selector returns such URLs for local ports and for ESPHome serial proxy ports alike, and the `usb` integration (a manifest dependency) provides serialx and the hook that resolves proxy ports once ESPHome has loaded. Everything above the endpoint is unchanged and shared. The config entry stores `host`/`port` for a bridge or `device` for a serial port; `config_flow.endpoint_from_data` picks the endpoint, so existing entries need no migration.
 
 `protocol.py` and `client.py` import nothing from Home Assistant. That keeps them unit-testable without HA, and lets `tools/probe.py` load `protocol.py` on any machine with Python 3.11+. (The probe loads the file directly so the integration's `__init__.py` never runs.) The handover's proposed `state.py` was folded into `client.py` as the immutable `AmplifierState`, because the state is small and owned by the client.
 
@@ -31,6 +35,6 @@ The protocol has no transaction IDs, so replies are matched only by `(group, num
 
 ## Testing strategy
 - `tests/test_protocol.py`: byte-exact documented examples, the malformed-input corpus, and stream fragmentation, coalescing, noise and overflow.
-- `tests/test_client.py`: the real client over loopback TCP against `tools/mock_amplifier.py`. The mock has its **own** parser and does not import `protocol.py`, so the two implementations cross-check each other.
+- `tests/test_client.py`: the real client over loopback TCP against `tools/mock_amplifier.py`. The serial endpoint is run against the same mock through serialx's `socket://` URLs, and on a POSIX pty to check that the port is opened at 9600 8N1. The mock has its **own** parser and does not import `protocol.py`, so the two implementations cross-check each other.
 - `tests/test_tools.py`: the probe CLI is read-only by default, refuses writes without opt-in, and returns the right exit codes.
-- `tests/test_config_flow.py`, `test_init.py`, `test_media_player.py`, `test_select_switch.py`, `test_diagnostics.py`: the integration inside HA's test harness, talking to the mock over loopback TCP. They cover read-only setup, error mapping, duplicates, reconfigure, setup retry, unload, shutdown, push updates, commands, the outage/recovery cycle, and diagnostics redaction.
+- `tests/test_config_flow.py`, `test_init.py`, `test_media_player.py`, `test_select_switch.py`, `test_diagnostics.py`: the integration inside HA's test harness, talking to the mock over loopback TCP. They cover read-only setup for both transports, error mapping, duplicates, reconfigure (including bridge to serial port), setup retry, unload, shutdown, push updates, commands, the outage/recovery cycle, and diagnostics redaction.

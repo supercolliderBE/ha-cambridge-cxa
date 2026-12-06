@@ -33,11 +33,26 @@ def _free_port() -> int:
         return s.getsockname()[1]
 
 
-async def _start(hass: HomeAssistant) -> str:
+async def _start(hass: HomeAssistant, transport: str = "bridge") -> str:
     result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": SOURCE_USER})
+    assert result["type"] is FlowResultType.MENU
+    assert result["menu_options"] == ["bridge", "serial"]
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"next_step_id": transport}
+    )
     assert result["type"] is FlowResultType.FORM
-    assert result["step_id"] == "user"
+    assert result["step_id"] == transport
     assert result["errors"] == {}
+    return result["flow_id"]
+
+
+async def _start_reconfigure(entry: MockConfigEntry, hass: HomeAssistant, transport: str) -> str:
+    result = await entry.start_reconfigure_flow(hass)
+    assert result["type"] is FlowResultType.MENU
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"next_step_id": f"reconfigure_{transport}"}
+    )
+    assert result["step_id"] == f"reconfigure_{transport}"
     return result["flow_id"]
 
 
@@ -119,11 +134,10 @@ async def test_reconfigure_keeps_identity(
     second = MockAmplifier()
     port = await second.start(HOST, 0)
     try:
-        result = await entry.start_reconfigure_flow(hass)
-        assert result["step_id"] == "reconfigure"
+        flow_id = await _start_reconfigure(entry, hass, "bridge")
         with patch(FLOW_INFO, side_effect=CXAConnectError("x")):
             result = await hass.config_entries.flow.async_configure(
-                result["flow_id"], {"host": HOST, "port": port}
+                flow_id, {"host": HOST, "port": port}
             )
         assert result["errors"] == {"base": "cannot_connect"}
         result = await hass.config_entries.flow.async_configure(
@@ -148,9 +162,9 @@ async def test_reconfigure_to_other_entrys_address_aborts(
         domain=DOMAIN, unique_id="other", data={"host": "10.0.0.9", "port": 8899, "model": "CXA81"}
     )
     other.add_to_hass(hass)
-    result = await entry.start_reconfigure_flow(hass)
+    flow_id = await _start_reconfigure(entry, hass, "bridge")
     result = await hass.config_entries.flow.async_configure(
-        result["flow_id"], {"host": "10.0.0.9", "port": 8899}
+        flow_id, {"host": "10.0.0.9", "port": 8899}
     )
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "already_configured"
@@ -158,6 +172,86 @@ async def test_reconfigure_to_other_entrys_address_aborts(
 
 async def test_port_field_suggests_a_bridge_port(hass: HomeAssistant) -> None:
     """Seen on hardware: without a suggestion the UI pre-filled the minimum, 1."""
-    result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": SOURCE_USER})
-    port_key = next(k for k in result["data_schema"].schema if k == "port")
+    flow_id = await _start(hass)
+    result = hass.config_entries.flow.async_get(flow_id)
+    schema = hass.config_entries.flow._progress[flow_id].cur_step["data_schema"]
+    assert result["step_id"] == "bridge"
+    port_key = next(k for k in schema.schema if k == "port")
     assert port_key.description == {"suggested_value": 8899}
+
+
+# --- Serial port ---------------------------------------------------------------------
+# serialx's socket:// URLs reach the TCP mock through the serial code path. The
+# serial port selector returns a URL like this for ESPHome serial proxy ports too.
+
+
+def _serial_url(amp: MockAmplifier) -> str:
+    return f"socket://{HOST}:{amp.port}"  # type: ignore[attr-defined]
+
+
+async def test_serial_flow_success_is_read_only(
+    hass: HomeAssistant, amp: MockAmplifier, fast_client: None
+) -> None:
+    amp.state = MockState(power=False, muted=True, source="03")
+    flow_id = await _start(hass, "serial")
+    result = await hass.config_entries.flow.async_configure(
+        flow_id, {"model": "cxa81", "device": _serial_url(amp)}
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["data"] == {"device": _serial_url(amp), "model": "CXA81"}
+    entry = result["result"]
+    await hass.async_block_till_done()
+    assert entry.runtime_data.state.available
+    assert not [line for line in amp.received if line.startswith(WRITE_PREFIXES)]
+    assert amp.state == MockState(power=False, muted=True, source="03")
+    await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_serial_flow_shows_serial_port_selector(hass: HomeAssistant) -> None:
+    flow_id = await _start(hass, "serial")
+    schema = hass.config_entries.flow._progress[flow_id].cur_step["data_schema"]
+    assert [str(k) for k in schema.schema] == ["model", "device"]
+    assert type(schema.schema["device"]).__name__ == "SerialPortSelector"
+
+
+async def test_serial_flow_unopenable_port(hass: HomeAssistant) -> None:
+    flow_id = await _start(hass, "serial")
+    result = await hass.config_entries.flow.async_configure(
+        flow_id, {"model": "cxa81", "device": "/dev/does-not-exist-cxa"}
+    )
+    assert result["errors"] == {"base": "cannot_connect"}
+
+
+async def test_duplicate_serial_port_aborts(hass: HomeAssistant, amp: MockAmplifier) -> None:
+    MockConfigEntry(
+        domain=DOMAIN, unique_id="other", data={"device": _serial_url(amp), "model": "CXA81"}
+    ).add_to_hass(hass)
+    flow_id = await _start(hass, "serial")
+    result = await hass.config_entries.flow.async_configure(
+        flow_id, {"model": "cxa81", "device": _serial_url(amp)}
+    )
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "already_configured"
+    assert amp.received == []
+
+
+async def test_reconfigure_bridge_to_serial_keeps_identity(
+    hass: HomeAssistant, amp: MockAmplifier, entry: MockConfigEntry, fast_client: None
+) -> None:
+    """Moving an amplifier from a bridge to e.g. a Connect AUX-2 keeps its entities."""
+    entry.add_to_hass(hass)
+    await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    try:
+        flow_id = await _start_reconfigure(entry, hass, "serial")
+        result = await hass.config_entries.flow.async_configure(
+            flow_id, {"device": _serial_url(amp)}
+        )
+        assert result["type"] is FlowResultType.ABORT
+        assert result["reason"] == "reconfigure_successful"
+        await hass.async_block_till_done()
+        assert dict(entry.data) == {"model": "CXA81", "device": _serial_url(amp)}
+        assert entry.unique_id == "0123456789abcdef0123456789abcdef"
+        assert entry.runtime_data.state.available
+    finally:
+        await hass.config_entries.async_unload(entry.entry_id)
