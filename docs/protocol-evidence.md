@@ -66,6 +66,7 @@ One original (Mk I) CXA81 behind a USR-W610. Details: [hardware-validation.md](h
 | Pushes | Mute, source and power changes from the IR remote are pushed at once. A remote power-on pushes power, source and mute together. | Unsolicited events update state |
 | Protocol version | `1.1` (the PDF's example is `1.0`). | Stored verbatim |
 | Firmware version | `04000G01A61E`: the same shape as the PDF's example `01000G01061E`. | Kept verbatim |
+| Second unit (2026-12-06) | A CXA81 with firmware `03000G01A61E`, also protocol `1.1`, over a Connect AUX-2 serial port: setup, push updates and power, mute and source changes work (see hardware-validation.md). No difference in protocol behaviour was seen. | None |
 
 ## Unknown (configurable or tolerated)
 

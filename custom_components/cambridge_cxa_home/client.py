@@ -1,8 +1,11 @@
-"""Asynchronous TCP client for a CXA amplifier behind a transparent serial bridge.
+"""Asynchronous client for a CXA amplifier's RS-232 port.
 
-Pure asyncio with no Home Assistant imports. Two layers:
+Pure asyncio with no Home Assistant imports. The amplifier is reached through
+an ``Endpoint``: a transparent TCP-to-RS232 bridge (``TcpEndpoint``) or a
+serial port opened with serialx (``SerialEndpoint``), which also covers
+ESPHome serial proxies such as the Home Assistant Connect AUX-2. Two layers:
 
-* ``CXAConnection``: one TCP connection. It owns the only reader task, decodes
+* ``CXAConnection``: one connection. It owns the only reader task, decodes
   frames, and serializes requests so at most one is in flight.
 * ``CXAClient``: long-lived supervisor. It holds amplifier state, reconnects
   with capped exponential backoff, resyncs after every (re)connect, polls
@@ -25,7 +28,11 @@ import logging
 import random
 import socket
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
+from typing import Protocol
+from urllib.parse import parse_qs, unquote, urlsplit
+
+import serialx
 
 from .protocol import (
     DEFAULT_GROUP_FORMAT,
@@ -79,7 +86,7 @@ class CXAError(Exception):
 
 
 class CXAConnectError(CXAError):
-    """The TCP connection to the bridge could not be established."""
+    """The bridge or serial port could not be opened."""
 
 
 class CXANotConnectedError(CXAError):
@@ -106,6 +113,106 @@ class CXANotConfirmedError(CXAError):
     """The amplifier replied, but reported a different value than requested."""
 
 
+# --- Endpoints --------------------------------------------------------------------
+
+# AP36646/2, page 1: 9600 baud, 8 data bits, no parity, 1 stop bit.
+SERIAL_BAUDRATE = 9600
+
+# serialx URL options that hold a secret (used by its esphome:// transport).
+SECRET_URL_OPTIONS = frozenset({"key", "noise_psk", "password"})
+
+Streams = tuple[asyncio.StreamReader, asyncio.StreamWriter]
+
+
+class Endpoint(Protocol):
+    """Where the amplifier's RS-232 port is reached.
+
+    ``str(endpoint)`` ends up in logs, so it must never contain a secret.
+    """
+
+    async def open(self) -> Streams:
+        """Open the link.
+
+        Raise OSError, TimeoutError, ValueError or SerialException on failure.
+        """
+        ...
+
+    def scrub(self, text: str) -> str:
+        """Remove this endpoint's secrets from text, such as a library's error."""
+        ...
+
+
+@dataclass(frozen=True, slots=True)
+class TcpEndpoint:
+    """A transparent TCP-to-RS232 bridge in TCP server mode (e.g. USR-W610)."""
+
+    host: str
+    port: int
+
+    async def open(self) -> Streams:
+        """Connect to the bridge and enable TCP keepalive."""
+        reader, writer = await asyncio.open_connection(self.host, self.port)
+        _enable_keepalive(writer)
+        return reader, writer
+
+    def __str__(self) -> str:
+        return f"{self.host}:{self.port}"
+
+    def scrub(self, text: str) -> str:
+        """Return text unchanged: a bridge address holds no secret."""
+        return text
+
+
+@dataclass(frozen=True, slots=True)
+class SerialEndpoint:
+    """A serial port, as a path or serialx URL, opened at 9600 8N1.
+
+    Home Assistant's serial port selector returns such URLs, including ESPHome
+    serial proxy ports (e.g. on a Connect AUX-2), so the client needs no
+    knowledge of the port type. A URL can carry secrets (e.g. an ESPHome noise
+    key), so only ``url`` itself holds the full value; str() and repr() don't.
+    """
+
+    url: str = field(repr=False)
+
+    async def open(self) -> Streams:
+        """Open the serial port."""
+        return await serialx.open_serial_connection(self.url, baudrate=SERIAL_BAUDRATE)
+
+    def __str__(self) -> str:
+        """Return the port without credentials, query string or fragment."""
+        if "://" not in self.url:
+            return self.url  # a plain device path
+        try:
+            parts = urlsplit(self.url)
+        except ValueError:
+            return "serial port (invalid URL)"
+        return f"{parts.scheme}://{parts.netloc.rpartition('@')[2]}{parts.path}"
+
+    def scrub(self, text: str) -> str:
+        """Shorten the URL and remove its secrets wherever text quotes them."""
+        text = text.replace(self.url, str(self))
+        for secret in sorted(self._secrets(), key=len, reverse=True):
+            text = text.replace(secret, "**REDACTED**")
+        return text
+
+    def _secrets(self) -> set[str]:
+        """Secret parts of the URL, both as written and decoded."""
+        if "://" not in self.url:
+            return set()
+        try:
+            parts = urlsplit(self.url)
+        except ValueError:
+            return set()
+        userinfo = parts.netloc.rpartition("@")[0]
+        found = {userinfo, parts.password or ""}
+        for option in parts.query.split("&"):
+            name, _, value = option.partition("=")
+            if name in SECRET_URL_OPTIONS:
+                found |= {value, *parse_qs(option).get(name, [])}
+        return {s for secret in found for s in (secret, unquote(secret)) if s}
+
+
 # --- Connection -----------------------------------------------------------------
 
 
@@ -120,7 +227,7 @@ LostCallback = Callable[[Exception | None], None]
 
 
 class CXAConnection:
-    """A single TCP connection. Not reusable after it closes."""
+    """A single connection to the amplifier. Not reusable after it closes."""
 
     def __init__(
         self,
@@ -149,21 +256,26 @@ class CXAConnection:
     @classmethod
     async def open(
         cls,
-        host: str,
-        port: int,
+        endpoint: Endpoint,
         *,
         timeout: float = DEFAULT_CONNECT_TIMEOUT,
         on_event: EventCallback | None = None,
         on_lost: LostCallback | None = None,
         group_format: GroupFormat = DEFAULT_GROUP_FORMAT,
     ) -> CXAConnection:
-        """Connect to the bridge's TCP server."""
+        """Open the endpoint."""
         try:
             async with asyncio.timeout(timeout):
-                reader, writer = await asyncio.open_connection(host, port)
-        except (OSError, TimeoutError) as err:
-            raise CXAConnectError(f"cannot connect to {host}:{port}: {err}") from err
-        _enable_keepalive(writer)
+                reader, writer = await endpoint.open()
+        except (OSError, TimeoutError, ValueError, serialx.SerialException) as err:
+            # SerialException is not an OSError; ESPHome serial proxies raise it
+            # when the device is offline, which must count as a failed attempt.
+            text = str(err)
+            safe = endpoint.scrub(text)
+            # A traceback prints the cause too, so drop a cause that holds a secret.
+            raise CXAConnectError(f"cannot connect to {endpoint}: {safe}") from (
+                err if safe == text else None
+            )
         return cls(reader, writer, on_event=on_event, on_lost=on_lost, group_format=group_format)
 
     @property
@@ -214,7 +326,7 @@ class CXAConnection:
             while True:
                 data = await self._reader.read(1024)
                 if not data:
-                    _LOGGER.debug("Bridge closed the connection (EOF)")
+                    _LOGGER.debug("Connection closed by the other end (EOF)")
                     break
                 _LOGGER.debug("RX %r", data)
                 for item in self._decoder.feed(data):
@@ -297,8 +409,7 @@ class DeviceInfo:
 
 
 async def fetch_device_info(
-    host: str,
-    port: int,
+    endpoint: Endpoint,
     *,
     group_format: GroupFormat = DEFAULT_GROUP_FORMAT,
     connect_timeout: float = DEFAULT_CONNECT_TIMEOUT,
@@ -306,12 +417,12 @@ async def fetch_device_info(
 ) -> DeviceInfo:
     """Connect, run read-only queries, disconnect. Never changes amplifier state.
 
-    Raises CXAConnectError if the bridge is unreachable, CXATimeoutError if the
-    bridge accepts TCP but the amplifier never answers (cable, serial settings
-    or amplifier power), and CXARejectedError if the amplifier rejects the
+    Raises CXAConnectError if the bridge or serial port cannot be opened,
+    CXATimeoutError if it opens but the amplifier never answers (cable, serial
+    settings or amplifier power), and CXARejectedError if the amplifier rejects the
     power query.
     """
-    conn = await CXAConnection.open(host, port, timeout=connect_timeout, group_format=group_format)
+    conn = await CXAConnection.open(endpoint, timeout=connect_timeout, group_format=group_format)
     try:
         power = await conn.request(GET_POWER, request_timeout)
         if not isinstance(power, PowerState):  # cannot happen given reply-key matching
@@ -358,8 +469,7 @@ class CXAClient:
 
     def __init__(
         self,
-        host: str,
-        port: int,
+        endpoint: Endpoint,
         *,
         model: Model = Model.CXA81,
         group_format: GroupFormat = DEFAULT_GROUP_FORMAT,
@@ -370,8 +480,7 @@ class CXAClient:
         backoff_initial: float = DEFAULT_BACKOFF_INITIAL,
         backoff_max: float = DEFAULT_BACKOFF_MAX,
     ) -> None:
-        self.host = host
-        self.port = port
+        self.endpoint = endpoint
         self.model = model
         self._group_format = group_format
         self._connect_timeout = connect_timeout
@@ -500,8 +609,7 @@ class CXAClient:
         self._lost.clear()
         try:
             self._conn = await CXAConnection.open(
-                self.host,
-                self.port,
+                self.endpoint,
                 timeout=self._connect_timeout,
                 on_event=self._handle_event,
                 on_lost=self._handle_lost,
@@ -556,7 +664,7 @@ class CXAClient:
                 delay = min(delay * 2, self._backoff_max)
             else:
                 self.reconnect_count += 1
-                _LOGGER.info("Reconnected to %s:%s", self.host, self.port)
+                _LOGGER.info("Reconnected to %s", self.endpoint)
                 return
 
     async def _drop_connection(self) -> None:
@@ -567,8 +675,8 @@ class CXAClient:
     def _handle_lost(self, error: Exception | None) -> None:
         if self._stopping:
             return
-        self.last_error = str(error) if error else "connection lost"
-        _LOGGER.warning("Lost connection to %s:%s: %s", self.host, self.port, self.last_error)
+        self.last_error = self.endpoint.scrub(str(error)) if error else "connection lost"
+        _LOGGER.warning("Lost connection to %s: %s", self.endpoint, self.last_error)
         self._set_state(available=False)
         self._lost.set()
 

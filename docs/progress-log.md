@@ -1,5 +1,19 @@
 # Progress log
 
+## 2027-01-01: PR #16 review: no serial URL secrets in logs
+- `SerialEndpoint`'s `str()` and `repr()` no longer contain the URL's credentials, query string or fragment. Connection errors and `last_error` are scrubbed too, because serialx can quote the whole URL; a cause that quotes a secret is dropped so tracebacks don't show it. Diagnostics redact `endpoint.url`.
+- Fix: serialx's `SerialException` is not an `OSError`, so it was not treated as a failed connection. One during a reconnect ended the supervisor and the amplifier stayed unavailable until a reload; in setup it showed as an unknown error. ESPHome serial proxies raise it while the device is offline. Found in review and reproduced with the mock.
+- 14 new tests (203 total). No protocol change.
+- Hardware: on the second CXA81, mute, source and power work, and after an AUX-2 restart the amplifier came back in 6.5 s, after two failed attempts of the kind this fixes. See hardware-validation.md.
+
+## 2026-12-06: serial port transport (contributed)
+- New `Endpoint` abstraction in `client.py`: `TcpEndpoint` (the existing bridge path, unchanged behaviour) and `SerialEndpoint` (serialx, 9600 8N1). `protocol.py` is untouched and `client.py` still imports nothing from Home Assistant.
+- Setup and reconfigure start with a menu: **Network bridge** or **Serial port** (Home Assistant's serial port selector, which lists ESPHome serial proxy ports such as the Connect AUX-2's). Reconfigure can move an amplifier between the two and keeps its identity. Existing entries keep working without migration: entries with `device` use the serial port, the rest the bridge.
+- Manifest: `dependencies: ["usb"]`, which provides serialx and resolves ESPHome serial proxy ports. Dev group: `serialx==1.11.0` and `aiousbwatcher==1.1.2`, the versions HA 2026.10.4's `usb` pins.
+- Diagnostics also redact the serial port, including host and port parts of network serial URLs that serialx quotes in errors.
+- 9 new tests (189 total). Also checked by hand in a real HA 2026.11.3 against a simulated amplifier on a pty: menu, serial form, setup, power, source, mute, a pushed standby, unload.
+- Hardware: works on a second CXA81 (firmware `03000G01A61E`) through a Connect AUX-2, after flipping the port's TX/RX swap switch from its factory position; see hardware-validation.md. The branch itself was then installed through the Marketplace and passed setup, diagnostics, and mute, source and power commands from HA on the real amplifier.
+
 ## 2026-11-28: stable 0.1.0 (owner's decision)
 - At the owner's request, version `0.1.0` follows the beta the same day; the recommendation to wait about a week for real use was declined. Manifest set to `0.1.0`; README status and install steps (no pre-release step needed) and PLAN updated. Milestone 5 done.
 - Release `v0.1.0` (marked latest) follows after merge, with the owner's go-ahead on the notes.

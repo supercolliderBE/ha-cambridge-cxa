@@ -1,7 +1,7 @@
 [project]
 name = "ha-cambridge-cxa"
 version = "0.0.0"
-description = "Home Assistant custom integration for Cambridge Audio CXA amplifiers over a TCP serial bridge"
+description = "Home Assistant custom integration for Cambridge Audio CXA amplifiers over RS-232 (TCP serial bridge or serial port)"
 license = "MIT"
 # Dev/test environment only (HA 2026.10 needs 3.14.2+). The integration code
 # itself runs on whatever Python the installed Home Assistant ships.
@@ -11,8 +11,10 @@ requires-python = ">=3.14.2"
 # pytest-homeassistant-custom-component pins homeassistant, pytest and
 # pytest-asyncio to mutually compatible versions. 0.13.375 -> HA 2026.10.4.
 dev = [
+    "aiousbwatcher==1.1.2",
     "pytest-homeassistant-custom-component==0.13.375",
     "ruff>=0.14",
+    "serialx==1.11.0",
 ]
 
 [tool.pytest.ini_options]

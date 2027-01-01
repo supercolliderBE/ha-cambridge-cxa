@@ -1,4 +1,4 @@
-"""Constants for the Cambridge Audio CXA (local serial bridge) integration."""
+"""Constants for the Cambridge Audio CXA (RS-232 over a TCP bridge or serial port) integration."""
 
 from __future__ import annotations
 

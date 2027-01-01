@@ -8,6 +8,9 @@
     "@supercolliderBE"
   ],
   "config_flow": true,
+  "dependencies": [
+    "usb"
+  ],
   "documentation": "https://github.com/supercolliderBE/ha-cambridge-cxa",
   "integration_type": "device",
   "iot_class": "local_push",
